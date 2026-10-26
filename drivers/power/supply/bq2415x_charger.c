@@ -2057,6 +2057,19 @@ static const struct of_device_id bq2415x_of_match_table[] = {
 MODULE_DEVICE_TABLE(of, bq2415x_of_match_table);
 #endif
 
+/*
+ * Boost off before power-off: left on, it kept 5 V on VBUS for a USB device
+ * on the port (a DAC), which the PMIC took as a cable and powered the device
+ * back on - a power-off became a reboot.
+ */
+static void bq2415x_shutdown(struct i2c_client *client)
+{
+	struct bq2415x_device *bq = i2c_get_clientdata(client);
+
+	if (bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_STATUS) > 0)
+		bq2415x_exec_command(bq, BQ2415X_BOOST_MODE_DISABLE);
+}
+
 static struct i2c_driver bq2415x_driver = {
 	.driver = {
 		.name = "bq2415x-charger",
@@ -2065,6 +2078,7 @@ static struct i2c_driver bq2415x_driver = {
 	},
 	.probe = bq2415x_probe,
 	.remove = bq2415x_remove,
+	.shutdown = bq2415x_shutdown,
 	.id_table = bq2415x_i2c_id_table,
 };
 module_i2c_driver(bq2415x_driver);
