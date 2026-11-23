@@ -316,13 +316,14 @@
 	sys_keys: gpio-keys-system {
 		compatible = "gpio-keys";
 		pinctrl-names = "default";
-		pinctrl-0 = <&hall_pin_func &hall_pin_misc &volup_pin_func &volup_pin_misc>;
+		pinctrl-0 = <&hall_pin_func &hall_pin_misc &hall_pin_slp
+			     &volup_pin_func &volup_pin_misc>;
 
 		sw-hall {
 			label = "Hall Swivel";
 			linux,input-type = <EV_SW>;
 			linux,code = <SW_LID>;
-			gpios = <&ap_gpio 54 GPIO_ACTIVE_LOW>;
+			gpios = <&eic_async 15 GPIO_ACTIVE_LOW>;
 			debounce-interval = <10>;
 			wakeup-source;
 			/*
@@ -488,15 +489,37 @@
 		bias-pull-up = <20000>;
 	};
 
+	/*
+	 * The hall switch goes to the EIC (func2), as on stock Android: the
+	 * always-on EIC is what wakes the SoC from deep sleep, the AP GPIO
+	 * block (func4, ap_gpio 54) only latches an edge seen at resume.
+	 * U-Boot reads ap_gpio 54 with its own pinmap (func4), before this.
+	 */
 	hall_pin_func: hall-pin-func {
 		pins = "UMS512_SPI2_DI";
-		function = "func4";
+		function = "func2";
 	};
 
 	hall_pin_misc: hall-pin-misc {
 		pins = "UMS512_SPI2_DI_MISC";
 		input-enable;
 		bias-pull-up = <20000>;
+	};
+
+	/*
+	 * In AP deep sleep the pad takes its sleep state, which the boot
+	 * chain leaves high-Z: the input stays on there, or the EIC never
+	 * sees the swivel open (stock: AP sleep mode, sleep input on). No
+	 * pull: the sensor drives both levels (stock pulls this pad down and
+	 * still reads open high), and a pull against it would draw current
+	 * all night with the swivel closed.
+	 */
+	hall_pin_slp: hall-pin-slp {
+		pins = "UMS512_SPI2_DI_MISC";
+		sleep-hardware-state;
+		sprd,sleep-mode = <1>;		/* AP_SLEEP */
+		input-enable;
+		bias-disable;
 	};
 };
 
