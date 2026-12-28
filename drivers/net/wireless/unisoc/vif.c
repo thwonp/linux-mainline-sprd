@@ -125,6 +125,7 @@ static int sc23xx_open(struct net_device *ndev)
 	if (ret)
 		return ret;
 
+	WRITE_ONCE(vif->sdev->stopping, false);
 	ret = sc23xx_cmd_open(vif, ndev->dev_addr);
 	if (ret)
 		return ret;
@@ -173,6 +174,9 @@ static int sc23xx_close(struct net_device *ndev)
 	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
 		sc23xx_free_txrx_buffers(vif->sdev);
 		if (vif->sdev->bus_ops->power_off) {
+			WRITE_ONCE(vif->sdev->stopping, true);
+			flush_workqueue(vif->sdev->evt_wq);
+			sc23xx_clear_stations(vif->sdev);
 			vif->sdev->bus_ops->power_off(vif->sdev);
 			vif->sdev->powered_off = true;
 		}

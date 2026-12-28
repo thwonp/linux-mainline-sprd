@@ -1657,6 +1657,9 @@ void sc23xx_handle_event(struct work_struct *work)
 	skb_trim(evt->skb, payload_len);
 	skb_pull(evt->skb, sizeof(*hdr));
 
+	if (READ_ONCE(evt->sdev->stopping))
+		goto out_free;
+
 	switch (hdr->cmd) {
 	case EVT_BA:
 		sc23xx_handle_ba_mgmt(evt->sdev, evt->skb);

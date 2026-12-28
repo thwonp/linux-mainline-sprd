@@ -256,6 +256,55 @@ drop:
 	dev_kfree_skb_any(skb);
 }
 
+/*
+ * Called by the ordered BA event worker or after quiescing that worker.
+ * Detach the window under sta_lock before waiting for a running timeout.
+ * A TID with no window has no live timer.
+ */
+static void sc23xx_drop_window(struct sc23xx_dev *sdev, struct sc23xx_reorder_data *r)
+{
+	struct list_head *buf;
+	struct sk_buff *skb;
+	int i, count;
+
+	spin_lock_irq(&sdev->sta_lock);
+	buf = r->buf;
+	r->buf = NULL;
+	count = r->win_size;
+	spin_unlock_irq(&sdev->sta_lock);
+	if (!buf)
+		return;
+
+	timer_shutdown_sync(&r->timer);
+	for (i = 0; i < count; i++) {
+		while (!list_empty(&buf[i])) {
+			skb = list_first_entry(&buf[i], struct sk_buff, list);
+			skb_list_del_init(skb);
+			dev_kfree_skb_any(skb);
+		}
+	}
+	kfree(buf);
+}
+
+void sc23xx_clear_stations(struct sc23xx_dev *sdev)
+{
+	struct sc23xx_sta *sta;
+	int i, tid;
+
+	for (i = 0; i < SC23XX_STA_IDX_NUM; i++) {
+		sta = &sdev->sta[i];
+		cancel_delayed_work_sync(&sta->tx_ba_setup);
+		spin_lock_irq(&sdev->sta_lock);
+		sta->valid = false;
+		sta->ht_enabled = false;
+		sta->addba_retries = 0;
+		spin_unlock_irq(&sdev->sta_lock);
+
+		for (tid = 0; tid < SC23XX_MAX_TID_NUM; tid++)
+			sc23xx_drop_window(sdev, &sta->r[tid]);
+	}
+}
+
 void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 			 u16 win_start, u16 win_size)
 {
@@ -292,12 +341,13 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 	for (i = 0; i < win_size; i++)
 		INIT_LIST_HEAD(&reorder_buf[i]);
 
-	spin_lock_irq(&sdev->sta_lock);
-
 	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
+	r = &sta->r[tid];
+	sc23xx_drop_window(sdev, r);
+
+	spin_lock_irq(&sdev->sta_lock);
 	if (sta->valid) {
-		r = &sta->r[tid];
-		kfree(r->buf);
+		r->buf_pos = 0;
 
 		/* The firmware provides a starting sequence number in
 		 * win_start, but we cannot use it because this function runs
@@ -309,8 +359,7 @@ void sc23xx_rx_addba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid,
 		r->win_size = win_size;
 		r->sdev = sdev;
 
-		if (!r->buf)
-			timer_setup(&r->timer, reorder_timeout, 0);
+		timer_setup(&r->timer, reorder_timeout, 0);
 		r->buf = reorder_buf;
 	} else {
 		wiphy_err(sdev->wiphy, "addba for unknown sta %d\n",
@@ -333,10 +382,9 @@ void sc23xx_rx_delba_req(struct sc23xx_dev *sdev, u8 sta_lut_idx, u8 tid)
 
 	wiphy_dbg(sdev->wiphy, "rx delba: sta %d tid %d\n", sta_lut_idx, tid);
 
-	spin_lock_irq(&sdev->sta_lock);
+	if (tid >= SC23XX_MAX_TID_NUM)
+		return;
+
 	sta = &sdev->sta[sta_lut_idx - SC23XX_STA_IDX_MIN];
-	kfree(sta->r[tid].buf);
-	sta->r[tid].buf = NULL;
-	timer_shutdown(&sta->r[tid].timer);
-	spin_unlock_irq(&sdev->sta_lock);
+	sc23xx_drop_window(sdev, &sta->r[tid]);
 }

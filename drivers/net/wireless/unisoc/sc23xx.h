@@ -150,6 +150,7 @@ struct sc23xx_dev {
 	struct srcu_struct vif_srcu;
 	struct sc23xx_vif __rcu *vif[SC23XX_VIF_NUM];
 	atomic_t open_count;
+	bool stopping;		/* ignore events while retiring station state */
 	bool powered_off;	/* bus_ops->power_off ran, power_on not yet */
 
 	spinlock_t sta_lock;
