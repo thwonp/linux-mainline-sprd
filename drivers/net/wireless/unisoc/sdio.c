@@ -237,6 +237,11 @@ static int sc23xx_sdio_data_tx_thread(void *data)
 	struct sk_buff *skb;
 
 	while (!kthread_should_stop()) {
+		if (kthread_should_park()) {
+			kthread_parkme();
+			continue;
+		}
+
 		/*
 		 * Only declare the host idle when the backlog is genuinely
 		 * empty. HOST_IDLE lets the firmware power down its WiFi data
@@ -255,9 +260,10 @@ static int sc23xx_sdio_data_tx_thread(void *data)
 
 			wait_event_interruptible(priv->data_tx_wait,
 						 !skb_queue_empty(&priv->data_txq) ||
+						 kthread_should_park() ||
 						 kthread_should_stop());
-			if (kthread_should_stop())
-				break;
+			if (kthread_should_park() || kthread_should_stop())
+				continue;
 		}
 
 		/*
@@ -286,11 +292,13 @@ static int sc23xx_sdio_data_tx_thread(void *data)
 		 */
 		wait_event_interruptible(priv->data_tx_wait,
 					 sc23xx_tx_credit_ready(sdev) ||
+					 kthread_should_park() ||
 					 kthread_should_stop());
-		if (kthread_should_stop())
-			break;
+		if (kthread_should_park() || kthread_should_stop())
+			continue;
 
-		while ((skb = skb_dequeue(&priv->data_txq))) {
+		while (!kthread_should_park() &&
+		       (skb = skb_dequeue(&priv->data_txq))) {
 			if (!sc23xx_sdio_send_data_frame(sdev, skb)) {
 				/*
 				 * Out of credit: put the frame back at the head
@@ -380,6 +388,7 @@ static void sc23xx_sdio_tx_kick(struct sc23xx_dev *sdev)
  */
 static int sc23xx_sdio_power_on(struct sc23xx_dev *sdev)
 {
+	struct sc23xx_sdio *priv = container_of(sdev, struct sc23xx_sdio, sdev);
 	int ret;
 
 	ret = start_marlin(MARLIN_WIFI);
@@ -391,12 +400,23 @@ static int sc23xx_sdio_power_on(struct sc23xx_dev *sdev)
 		ret = sc23xx_load_hw_param(sdev, "sprd/wifi_board_config.ini");
 	if (ret)
 		stop_marlin(MARLIN_WIFI);
+	else
+		kthread_unpark(priv->data_tx_thread);
 
 	return ret;
 }
 
 static void sc23xx_sdio_power_off(struct sc23xx_dev *sdev)
 {
+	struct sc23xx_sdio *priv = container_of(sdev, struct sc23xx_sdio, sdev);
+
+	/*
+	 * The last interface has stopped. A credit-starved packet belongs to
+	 * the old station table. Wait for the worker (including any in-flight
+	 * port write or requeue) before discarding the backlog.
+	 */
+	kthread_park(priv->data_tx_thread);
+	skb_queue_purge(&priv->data_txq);
 	stop_marlin(MARLIN_WIFI);
 }
 
@@ -666,9 +686,10 @@ static void sc23xx_sdio_remove(struct platform_device *pdev)
 	struct sc23xx_sdio *priv = platform_get_drvdata(pdev);
 
 	sc23xx_unregister_device(&priv->sdev);
-	stop_marlin(MARLIN_WIFI);
-	sc23xx_sdio_chn_deinit();
 	kthread_stop(priv->data_tx_thread);
+	if (!priv->sdev.powered_off)
+		stop_marlin(MARLIN_WIFI);
+	sc23xx_sdio_chn_deinit();
 	unregister_pm_notifier(&sc23xx_sdio_pm_nb);
 	sc23xx_sdio_priv = NULL;
 	sc23xx_free_device(&priv->sdev);
