@@ -116,73 +116,83 @@ static int sc23xx_power_on(struct sc23xx_dev *sdev)
 	return 0;
 }
 
+static void sc23xx_power_down(struct sc23xx_dev *sdev)
+{
+	if (!sdev->bus_ops->power_off || sdev->powered_off)
+		return;
+	WRITE_ONCE(sdev->stopping, true);
+	flush_workqueue(sdev->evt_wq);
+	sc23xx_clear_stations(sdev);
+	sdev->bus_ops->power_off(sdev);
+	sdev->powered_off = true;
+}
+
 static int sc23xx_open(struct net_device *ndev)
 {
 	struct sc23xx_vif *vif = netdev_priv(ndev);
+	struct sc23xx_dev *sdev = vif->sdev;
 	int ret;
 
-	ret = sc23xx_power_on(vif->sdev);
+	ret = sc23xx_power_on(sdev);
 	if (ret)
-		return ret;
+		goto failed;
 
-	WRITE_ONCE(vif->sdev->stopping, false);
+	WRITE_ONCE(sdev->stopping, false);
 	ret = sc23xx_cmd_open(vif, ndev->dev_addr);
 	if (ret)
-		return ret;
+		goto failed;
 
-	spin_lock_irq(&vif->sdev->tx_buf_lock);
-	if (vif->sdev->tx_blocked)
+	ret = sc23xx_cmd_set_regdom(sdev);
+	if (ret)
+		goto close;
+	/* Publish an active interface only after setup has succeeded. */
+	atomic_inc(&sdev->open_count);
+	spin_lock_irq(&sdev->tx_buf_lock);
+	set_bit(SC23XX_FLAG_OPENED, &vif->flags);
+	if (sdev->tx_blocked)
 		netif_stop_queue(ndev);
 	else
 		netif_start_queue(ndev);
-	set_bit(SC23XX_FLAG_OPENED, &vif->flags);
-	spin_unlock_irq(&vif->sdev->tx_buf_lock);
-
-	atomic_inc(&vif->sdev->open_count);
-	wake_up(&vif->sdev->tx_wait);
-
-	ret = sc23xx_cmd_set_regdom(vif->sdev);
-	if (ret) {
-		wiphy_err(vif->sdev->wiphy,
-			  "failed to send initial regdomain to firmware\n");
-		return ret;
-	}
+	spin_unlock_irq(&sdev->tx_buf_lock);
+	wake_up(&sdev->tx_wait);
 
 	sc23xx_notify_configured_ips(vif, ndev);
-
 	return 0;
+
+close:
+	sc23xx_cmd_close(vif);
+failed:
+	if (!atomic_read(&sdev->open_count))
+		sc23xx_power_down(sdev);
+	return ret;
 }
 
 static int sc23xx_close(struct net_device *ndev)
 {
 	struct sc23xx_vif *vif = netdev_priv(ndev);
+	struct sc23xx_dev *sdev = vif->sdev;
 	int ret;
 
-	/*
-	 * Retire any outstanding scan before cfg80211 gets NETDEV_DOWN and
-	 * finds rdev->scan_req un-notified (WARN in core.c), and before the
-	 * firmware's scan-done event can hand the stale request back.
-	 */
+	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags))
+		return 0;
+
 	sc23xx_notify_scan_done(vif, true);
-	flush_workqueue(vif->sdev->evt_wq);
+	flush_workqueue(sdev->evt_wq);
 
 	ret = sc23xx_cmd_close(vif);
-	if (ret)
-		return ret;
-
+	/*
+	 * ndo_stop errors cannot keep the netdev open. Retire our reference
+	 * even when a command was rejected or the reply never arrived.
+	 */
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
-	if (atomic_dec_return(&vif->sdev->open_count) == 0) {
-		sc23xx_free_txrx_buffers(vif->sdev);
-		if (vif->sdev->bus_ops->power_off) {
-			WRITE_ONCE(vif->sdev->stopping, true);
-			flush_workqueue(vif->sdev->evt_wq);
-			sc23xx_clear_stations(vif->sdev);
-			vif->sdev->bus_ops->power_off(vif->sdev);
-			vif->sdev->powered_off = true;
-		}
+	clear_bit(SC23XX_FLAG_SCHED_SCAN, &vif->flags);
+	WRITE_ONCE(vif->state, SC23XX_STATE_DISCONNECTED);
+	if (atomic_dec_return(&sdev->open_count) == 0) {
+		sc23xx_free_txrx_buffers(sdev);
+		sc23xx_power_down(sdev);
 	}
 
-	return 0;
+	return ret;
 }
 
 /*
