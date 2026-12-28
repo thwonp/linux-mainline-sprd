@@ -26,6 +26,7 @@ enum sc23xx_vif_flags {
 	SC23XX_FLAG_OPENED = 0,
 	SC23XX_FLAG_USE_ALT_MAC = 1,
 	SC23XX_FLAG_SCHED_SCAN = 2,
+	SC23XX_FLAG_QUIESCING,	/* block TX until the next successful open */
 };
 
 enum sc23xx_connect_state {
@@ -50,6 +51,7 @@ struct sc23xx_vif {
 
 	enum sc23xx_connect_state state;
 	u8 bssid[ETH_ALEN];
+	u8 association_channel;
 };
 
 struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,

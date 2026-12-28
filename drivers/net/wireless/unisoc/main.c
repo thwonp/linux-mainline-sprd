@@ -272,8 +272,21 @@ static int sc23xx_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
 			  struct cfg80211_mgmt_tx_params *params, u64 *cookie)
 {
 	struct sc23xx_vif *vif = netdev_priv(wdev->netdev);
+	struct sc23xx_dev *sdev = vif->sdev;
+	u8 channel = 0;
 
-	return sc23xx_cmd_mgmt_tx(vif, params, cookie);
+	if (params->len > U16_MAX - sizeof(struct sc23xx_cmd_hdr) -
+			  sizeof(struct sc23xx_req_mgmt_tx) ||
+	    (sdev->max_mgmt_len && params->len > sdev->max_mgmt_len))
+		return -EMSGSIZE;
+	if (params->chan)
+		channel = params->chan->hw_value;
+	else if (READ_ONCE(vif->state) == SC23XX_STATE_CONNECTED)
+		channel = READ_ONCE(vif->association_channel);
+	if (!channel)
+		return -EINVAL;
+	*cookie = atomic64_inc_return(&sdev->mgmt_cookie);
+	return sc23xx_cmd_mgmt_tx(vif, params, *cookie, channel);
 }
 
 static int sc23xx_set_power_mgmt(struct wiphy *wiphy, struct net_device *ndev,
@@ -675,7 +688,9 @@ int sc23xx_register_device(struct sc23xx_dev *sdev)
 	}
 
 	rtnl_lock();
+	wiphy_lock(sdev->wiphy);
 	vif = sc23xx_vif_new(sdev, "wlan%d", NL80211_IFTYPE_STATION);
+	wiphy_unlock(sdev->wiphy);
 	rtnl_unlock();
 	if (IS_ERR(vif)) {
 		wiphy_err(sdev->wiphy, "failed to create initial interface\n");
@@ -690,35 +705,25 @@ EXPORT_SYMBOL_GPL(sc23xx_register_device);
 void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 {
 	struct sc23xx_vif *vif;
-	struct sc23xx_sta *sta;
-	int i, tid;
+	int i;
 
 	rtnl_lock();
 	for (i = 0; i < SC23XX_VIF_NUM; i++) {
-		mutex_lock(&sdev->vif_lock);
-		vif = rcu_replace_pointer(sdev->vif[i], NULL,
-					  lockdep_is_held(&sdev->vif_lock));
-		mutex_unlock(&sdev->vif_lock);
-		if (vif) {
-			synchronize_srcu(&sdev->vif_srcu);
-			cancel_delayed_work_sync(&vif->reset_work);
-			cfg80211_unregister_wdev(&vif->wdev);
-		}
+		vif = rcu_dereference_protected(sdev->vif[i], lockdep_rtnl_is_held());
+		if (!vif)
+			continue;
+
+		/* NETDEV_GOING_DOWN takes the wiphy mutex in cfg80211. */
+		dev_close(vif->wdev.netdev);
+		wiphy_lock(sdev->wiphy);
+		sc23xx_del_virtual_intf(sdev->wiphy, &vif->wdev);
+		wiphy_unlock(sdev->wiphy);
 	}
 	rtnl_unlock();
 
+	WRITE_ONCE(sdev->stopping, true);
 	drain_workqueue(sdev->evt_wq);
-
-	spin_lock_irq(&sdev->sta_lock);
-	for (i = 0; i < SC23XX_STA_IDX_NUM; i++) {
-		sta = &sdev->sta[i];
-		for (tid = 0; tid < SC23XX_MAX_TID_NUM; tid++) {
-			kfree(sta->r[tid].buf);
-			sta->r[tid].buf = NULL;
-			timer_shutdown(&sta->r[tid].timer);
-		}
-	}
-	spin_unlock_irq(&sdev->sta_lock);
+	sc23xx_clear_stations(sdev);
 
 	wiphy_unregister(sdev->wiphy);
 	sc23xx_free_txrx_buffers(sdev);

@@ -150,6 +150,7 @@ struct sc23xx_dev {
 	struct srcu_struct vif_srcu;
 	struct sc23xx_vif __rcu *vif[SC23XX_VIF_NUM];
 	atomic_t open_count;
+	bool stopping;		/* ignore events while retiring station state */
 	bool powered_off;	/* bus_ops->power_off ran, power_on not yet */
 
 	spinlock_t sta_lock;
@@ -162,6 +163,8 @@ struct sc23xx_dev {
 	 */
 	atomic_t tx_credit[SC23XX_TX_COLORS];
 	atomic_t tx_seq;
+	size_t max_mgmt_len;
+	atomic64_t mgmt_cookie;
 };
 
 void *sc23xx_alloc_device(struct device *dev, size_t size,
