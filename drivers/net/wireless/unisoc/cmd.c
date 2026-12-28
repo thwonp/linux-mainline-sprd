@@ -299,7 +299,7 @@ int sc23xx_cmd_open(struct sc23xx_vif *vif, const u8 *mac_addr)
 	if (!skb)
 		return -ENOMEM;
 
-	req = skb_put(skb, sizeof(*req));
+	req = skb_put_zero(skb, sizeof(*req));
 	req->mode = vif->mode;
 	memcpy(req->mac, mac_addr, ETH_ALEN);
 
