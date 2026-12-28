@@ -149,6 +149,7 @@ static int sc23xx_open(struct net_device *ndev)
 	atomic_inc(&sdev->open_count);
 	spin_lock_irq(&sdev->tx_buf_lock);
 	set_bit(SC23XX_FLAG_OPENED, &vif->flags);
+	clear_bit(SC23XX_FLAG_QUIESCING, &vif->flags);
 	if (sdev->tx_blocked)
 		netif_stop_queue(ndev);
 	else
@@ -176,6 +177,11 @@ static int sc23xx_close(struct net_device *ndev)
 	if (!test_bit(SC23XX_FLAG_OPENED, &vif->flags))
 		return 0;
 
+	/* Pair with ndo_set_rx_mode before cancelling its last queueing. */
+	netif_addr_lock_bh(ndev);
+	set_bit(SC23XX_FLAG_QUIESCING, &vif->flags);
+	netif_addr_unlock_bh(ndev);
+	cancel_work_sync(&vif->mc_work);
 	sc23xx_notify_scan_done(vif, true);
 	flush_workqueue(sdev->evt_wq);
 
@@ -229,24 +235,22 @@ static void sc23xx_multicast_work(struct work_struct *work)
 	int ret;
 
 	if (!vif->sdev->max_mc_mac_addrs ||
+	    test_bit(SC23XX_FLAG_QUIESCING, &vif->flags) ||
 	    !test_bit(SC23XX_FLAG_OPENED, &vif->flags))
 		return;
 
-	if (ndev->mc.count > vif->sdev->max_mc_mac_addrs) {
-		netdev_err(ndev, "too many multicast addresses set\n");
-		return;
-	}
-
 	ret = sc23xx_cmd_set_multicast(vif);
 	if (ret)
-		netdev_err(ndev, "failed to set multicast list\n");
+		netdev_err(ndev, "failed to set multicast list: %d\n", ret);
 }
 
 static void sc23xx_set_multicast(struct net_device *ndev)
 {
 	struct sc23xx_vif *vif = netdev_priv(ndev);
 
-	schedule_work(&vif->mc_work);
+	if (test_bit(SC23XX_FLAG_OPENED, &vif->flags) &&
+	    !test_bit(SC23XX_FLAG_QUIESCING, &vif->flags))
+		schedule_work(&vif->mc_work);
 }
 
 static int sc23xx_set_mac_addr(struct net_device *ndev, void *addr)

@@ -788,22 +788,43 @@ int sc23xx_cmd_mgmt_tx(struct sc23xx_vif *vif, struct cfg80211_mgmt_tx_params *p
 int sc23xx_cmd_set_multicast(struct sc23xx_vif *vif)
 {
 	struct net_device *ndev = vif->wdev.netdev;
+	u8 max = vif->sdev->max_mc_mac_addrs;
 	struct netdev_hw_addr *ha;
 	struct sk_buff *skb;
+	u8 *addresses, count = 0;
+	int ret;
 
-	skb = sc23xx_cmd_alloc_skb(CMD_MULTICAST_FILTER,
-				   2 + ETH_ALEN * ndev->mc.count,
-				   vif->idx);
-	if (!skb)
+	addresses = kmalloc_array(max, ETH_ALEN, GFP_KERNEL);
+	if (!addresses)
 		return -ENOMEM;
 
+	/* ndo_set_rx_mode can run again while the worker is sleeping. */
+	netif_addr_lock_bh(ndev);
+	if (ndev->flags & IFF_MULTICAST) {
+		netdev_for_each_mc_addr(ha, ndev) {
+			if (count == max) {
+				netif_addr_unlock_bh(ndev);
+				ret = -ENOSPC;
+				goto out;
+			}
+			ether_addr_copy(addresses + count * ETH_ALEN, ha->addr);
+			count++;
+		}
+	}
+	netif_addr_unlock_bh(ndev);
+
+	skb = sc23xx_cmd_alloc_skb(CMD_MULTICAST_FILTER, 2 + count * ETH_ALEN, vif->idx);
+	if (!skb) {
+		ret = -ENOMEM;
+		goto out;
+	}
 	skb_put_u8(skb, 1);
-	skb_put_u8(skb, ndev->mc.count);
-
-	netdev_for_each_mc_addr(ha, ndev)
-		skb_put_data(skb, ha->addr, ETH_ALEN);
-
-	return sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+	skb_put_u8(skb, count);
+	skb_put_data(skb, addresses, count * ETH_ALEN);
+	ret = sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
+out:
+	kfree(addresses);
+	return ret;
 }
 
 /*

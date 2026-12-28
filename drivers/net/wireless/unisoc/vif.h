@@ -26,6 +26,7 @@ enum sc23xx_vif_flags {
 	SC23XX_FLAG_OPENED = 0,
 	SC23XX_FLAG_USE_ALT_MAC = 1,
 	SC23XX_FLAG_SCHED_SCAN = 2,
+	SC23XX_FLAG_QUIESCING,	/* block TX until the next successful open */
 };
 
 enum sc23xx_connect_state {
