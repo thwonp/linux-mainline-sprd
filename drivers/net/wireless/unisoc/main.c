@@ -675,7 +675,9 @@ int sc23xx_register_device(struct sc23xx_dev *sdev)
 	}
 
 	rtnl_lock();
+	wiphy_lock(sdev->wiphy);
 	vif = sc23xx_vif_new(sdev, "wlan%d", NL80211_IFTYPE_STATION);
+	wiphy_unlock(sdev->wiphy);
 	rtnl_unlock();
 	if (IS_ERR(vif)) {
 		wiphy_err(sdev->wiphy, "failed to create initial interface\n");
@@ -695,15 +697,15 @@ void sc23xx_unregister_device(struct sc23xx_dev *sdev)
 
 	rtnl_lock();
 	for (i = 0; i < SC23XX_VIF_NUM; i++) {
-		mutex_lock(&sdev->vif_lock);
-		vif = rcu_replace_pointer(sdev->vif[i], NULL,
-					  lockdep_is_held(&sdev->vif_lock));
-		mutex_unlock(&sdev->vif_lock);
-		if (vif) {
-			synchronize_srcu(&sdev->vif_srcu);
-			cancel_delayed_work_sync(&vif->reset_work);
-			cfg80211_unregister_wdev(&vif->wdev);
-		}
+		vif = rcu_dereference_protected(sdev->vif[i], lockdep_rtnl_is_held());
+		if (!vif)
+			continue;
+
+		/* NETDEV_GOING_DOWN takes the wiphy mutex in cfg80211. */
+		dev_close(vif->wdev.netdev);
+		wiphy_lock(sdev->wiphy);
+		sc23xx_del_virtual_intf(sdev->wiphy, &vif->wdev);
+		wiphy_unlock(sdev->wiphy);
 	}
 	rtnl_unlock();
 
