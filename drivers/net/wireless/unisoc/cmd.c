@@ -387,7 +387,7 @@ int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *s
 	struct sk_buff *skb;
 	int ret;
 
-	if (vif->state == SC23XX_STATE_CONNECTED)
+	if (READ_ONCE(vif->state) == SC23XX_STATE_CONNECTED)
 		return -EALREADY;
 
 	if (sme->key_len) {
@@ -474,13 +474,12 @@ int sc23xx_cmd_connect(struct sc23xx_vif *vif, struct cfg80211_connect_params *s
 		req->ssid_len = sme->ssid_len;
 	}
 
+	/* A connection event can precede the command response. */
+	WRITE_ONCE(vif->state, SC23XX_STATE_CONNECTING);
 	ret = sc23xx_send_cmd_wait(vif->sdev, skb, NULL, 0);
-	if (ret)
-		return ret;
-
-	vif->state = SC23XX_STATE_CONNECTING;
-
-	return 0;
+	if (ret && READ_ONCE(vif->state) == SC23XX_STATE_CONNECTING)
+		WRITE_ONCE(vif->state, SC23XX_STATE_DISCONNECTED);
+	return ret;
 }
 
 int sc23xx_cmd_disconnect(struct sc23xx_vif *vif, u16 reason_code)
@@ -758,26 +757,20 @@ int sc23xx_cmd_sched_scan_stop(struct sc23xx_vif *vif)
 }
 
 int sc23xx_cmd_mgmt_tx(struct sc23xx_vif *vif, struct cfg80211_mgmt_tx_params *params,
-		       u64 *cookie)
+		       u64 cookie, u8 channel)
 {
 	struct sc23xx_req_mgmt_tx *req;
 	struct sk_buff *skb;
-
-	if (params->len > U16_MAX) {
-		netdev_err(vif->wdev.netdev, "MGMT tx length %ld too large\n",
-			   params->len);
-		return -EINVAL;
-	}
 
 	skb = sc23xx_cmd_alloc_skb(CMD_TX_MGMT, sizeof(*req) + params->len, vif->idx);
 	if (!skb)
 		return -ENOMEM;
 
 	req = skb_put(skb, sizeof(*req));
-	req->chan = params->chan->hw_value;
+	req->chan = channel;
 	req->dont_wait_for_ack = params->dont_wait_for_ack;
 	put_unaligned_le32(params->wait, &req->wait);
-	put_unaligned_le64(*cookie, &req->cookie);
+	put_unaligned_le64(cookie, &req->cookie);
 	req->len = cpu_to_le16(params->len);
 
 	skb_put_data(skb, params->buf, params->len);
@@ -1245,7 +1238,8 @@ static void sc23xx_handle_connect(struct sc23xx_vif *vif, struct sk_buff *skb)
 					      NULL, 0, false, GFP_KERNEL);
 		}
 
-		vif->state = SC23XX_STATE_DISCONNECTED;
+		WRITE_ONCE(vif->association_channel, 0);
+		WRITE_ONCE(vif->state, SC23XX_STATE_DISCONNECTED);
 
 		/*
 		 * A connection state change resets the data path. The netdev TX
@@ -1285,6 +1279,8 @@ static void sc23xx_handle_connect(struct sc23xx_vif *vif, struct sk_buff *skb)
 						hdr->signal * 100, GFP_KERNEL);
 	}
 
+	WRITE_ONCE(vif->association_channel, hdr->channel);
+	WRITE_ONCE(vif->state, SC23XX_STATE_CONNECTED);
 	if (hdr->type == SC23XX_CONNECT_DONE) {
 		cfg80211_connect_bss(vif->wdev.netdev, hdr->bssid, bss,
 				     req_ie, req_ie_len, rsp_ie, rsp_ie_len,
@@ -1299,8 +1295,6 @@ static void sc23xx_handle_connect(struct sc23xx_vif *vif, struct sk_buff *skb)
 		roam_info.links[0].bss = bss;
 		cfg80211_roamed(vif->wdev.netdev, &roam_info, GFP_KERNEL);
 	}
-
-	vif->state = SC23XX_STATE_CONNECTED;
 
 	/* Clear any stale transport backpressure from before this (re)connect
 	 * so the fresh link starts with the TX queue running. */
@@ -1332,7 +1326,8 @@ static void sc23xx_handle_disconnect(struct sc23xx_vif *vif, struct sk_buff *skb
 				      NULL, 0, false, GFP_KERNEL);
 	}
 
-	vif->state = SC23XX_STATE_DISCONNECTED;
+	WRITE_ONCE(vif->association_channel, 0);
+	WRITE_ONCE(vif->state, SC23XX_STATE_DISCONNECTED);
 
 	/* Unwedge the TX queue in case transport backpressure left it stopped
 	 * (see sc23xx_handle_connect). */

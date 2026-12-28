@@ -192,6 +192,7 @@ static int sc23xx_close(struct net_device *ndev)
 	 */
 	clear_bit(SC23XX_FLAG_OPENED, &vif->flags);
 	clear_bit(SC23XX_FLAG_SCHED_SCAN, &vif->flags);
+	WRITE_ONCE(vif->association_channel, 0);
 	WRITE_ONCE(vif->state, SC23XX_STATE_DISCONNECTED);
 	if (atomic_dec_return(&sdev->open_count) == 0) {
 		sc23xx_free_txrx_buffers(sdev);

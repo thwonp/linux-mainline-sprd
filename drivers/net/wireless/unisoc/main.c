@@ -272,8 +272,21 @@ static int sc23xx_mgmt_tx(struct wiphy *wiphy, struct wireless_dev *wdev,
 			  struct cfg80211_mgmt_tx_params *params, u64 *cookie)
 {
 	struct sc23xx_vif *vif = netdev_priv(wdev->netdev);
+	struct sc23xx_dev *sdev = vif->sdev;
+	u8 channel = 0;
 
-	return sc23xx_cmd_mgmt_tx(vif, params, cookie);
+	if (params->len > U16_MAX - sizeof(struct sc23xx_cmd_hdr) -
+			  sizeof(struct sc23xx_req_mgmt_tx) ||
+	    (sdev->max_mgmt_len && params->len > sdev->max_mgmt_len))
+		return -EMSGSIZE;
+	if (params->chan)
+		channel = params->chan->hw_value;
+	else if (READ_ONCE(vif->state) == SC23XX_STATE_CONNECTED)
+		channel = READ_ONCE(vif->association_channel);
+	if (!channel)
+		return -EINVAL;
+	*cookie = atomic64_inc_return(&sdev->mgmt_cookie);
+	return sc23xx_cmd_mgmt_tx(vif, params, *cookie, channel);
 }
 
 static int sc23xx_set_power_mgmt(struct wiphy *wiphy, struct net_device *ndev,

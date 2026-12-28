@@ -51,6 +51,7 @@ struct sc23xx_vif {
 
 	enum sc23xx_connect_state state;
 	u8 bssid[ETH_ALEN];
+	u8 association_channel;
 };
 
 struct sc23xx_vif *sc23xx_vif_new(struct sc23xx_dev *sdev, const char *name,

@@ -611,6 +611,9 @@ static int sc23xx_sdio_probe(struct platform_device *pdev)
 
 	priv->pdev = pdev;
 	priv->sdev.use_dma = false;
+	priv->sdev.max_mgmt_len = SC23XX_SDIO_MAX_CMD_LEN -
+				  sizeof(struct sc23xx_cmd_hdr) -
+				  sizeof(struct sc23xx_req_mgmt_tx);
 	platform_set_drvdata(pdev, priv);
 	sc23xx_sdio_priv = priv;
 	register_pm_notifier(&sc23xx_sdio_pm_nb);

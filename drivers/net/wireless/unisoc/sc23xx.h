@@ -163,6 +163,8 @@ struct sc23xx_dev {
 	 */
 	atomic_t tx_credit[SC23XX_TX_COLORS];
 	atomic_t tx_seq;
+	size_t max_mgmt_len;
+	atomic64_t mgmt_cookie;
 };
 
 void *sc23xx_alloc_device(struct device *dev, size_t size,
